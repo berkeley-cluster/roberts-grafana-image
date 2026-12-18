@@ -1,0 +1,56 @@
+# Build the Grafana image and push it to ghcr.io/berkeley-cluster,
+# tagged <Grafana version>-<short commit>, such as 13.3.1-a1b2c3d, and
+# latest. Pull requests build without pushing.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/berkeley-cluster/roberts-grafana-image
+    steps:
+      - uses: actions/checkout@v4
+
+      # the Grafana version, from the Dockerfile's ARG
+      - id: version
+        run: |
+          v=$(sed -n 's/^ARG GRAFANA_VERSION=//p' Dockerfile)
+          test -n "$v"
+          echo "grafana=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=${{ steps.version.outputs.grafana }}-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # layer cache in the registry
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE) || '' }}
